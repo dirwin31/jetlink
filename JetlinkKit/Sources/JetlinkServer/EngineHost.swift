@@ -507,8 +507,8 @@ public final class EngineHost: @unchecked Sendable {
   /// the artifact's sidecar so they go with it (NeuralEngineCache): gigabytes
   /// that nothing else names. A copy CoreML reused adds nothing. An add-on's
   /// build and load record theirs the same way (AddonModel.prepare).
-  static func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>) {
-    let added = NeuralEngineCache.bundles().subtracting(before)
+  static func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>, in directories: [URL] = NeuralEngineCache.directories) {
+    let added = NeuralEngineCache.bundles(in: directories).subtracting(before)
     guard !added.isEmpty else { return }
     var meta = Artifact.sidecar(entry.path)
     let known = meta[NeuralEngineCache.sidecarKey] as? [String] ?? []

@@ -1,5 +1,6 @@
 import Foundation
 import JetlinkKit
+import JetlinkRegistry
 import JetlinkTestSupport
 import Testing
 
@@ -217,6 +218,37 @@ struct AddonTests {
     #expect(abs(AddonService.gapWait(cost: cost, spent: 0) - 0.032) < 1e-9)
     #expect(abs(AddonService.gapWait(cost: cost, spent: 20_000_000) - 0.012) < 1e-9)
     #expect(AddonService.gapWait(cost: cost, spent: 45_000_000) == 0)
+  }
+
+  @Test("The Neural Engine copy an add-on's build makes goes in its sidecar, and no other copy")
+  func neuralEngineCopies() throws {
+    let cache = try TemporaryDirectory()
+    let caches = cache.url.appending(path: "e5bundlecache", directoryHint: .isDirectory)
+    // the sweep before the first recorded build is done; a copy from before stays unclaimed
+    NeuralEngineCache.forgetUntracked(in: [caches])
+    try FileManager.default.createDirectory(at: caches.appending(path: "24A5390f/driving"), withIntermediateDirectories: true)
+    let model = try AddonModel.prepare(
+      Self.addon, backend: CompilingBackend(cpuBackend(), caches: caches), root: cache.url, log: ServerLog(category: "test"),
+      neuralEngineCaches: [caches])
+    defer { model.engine.close() }
+    let entry = try AddonModel.store(root: cache.url, backend: cpuBackend()).entry(model.sha256)
+    #expect(NeuralEngineCache.listed(inSidecar: entry.metaPath) == ["24A5390f/addon"])
+  }
+
+  @Test("A copy is recorded even when the model then fails to warm, so it goes with the artifact")
+  func neuralEngineCopiesOfAFailure() throws {
+    let cache = try TemporaryDirectory()
+    let caches = cache.url.appending(path: "e5bundlecache", directoryHint: .isDirectory)
+    NeuralEngineCache.forgetUntracked(in: [caches])
+    let flaky = FlakyBackend()
+    flaky.failRuns(with: HostError.failed("no GPU"))
+    #expect(throws: (any Error).self) {
+      _ = try AddonModel.prepare(
+        Self.addon, backend: CompilingBackend(flaky, caches: caches), root: cache.url, log: ServerLog(category: "test"),
+        neuralEngineCaches: [caches])
+    }
+    let entry = try AddonModel.store(root: cache.url, backend: cpuBackend()).entry(Self.addonSHA)
+    #expect(NeuralEngineCache.listed(inSidecar: entry.metaPath) == ["24A5390f/addon"])
   }
 
   @Test("A model builds on the backend and answers every output, in name order")
@@ -591,6 +623,35 @@ struct AddonTests {
       #expect(reply.type == Wire.Msg.error.rawValue)
       #expect(reply.json["error"] as? String == "no_addons")
     }
+  }
+}
+
+/// A backend whose build compiles a Neural Engine copy, as CoreML's does on
+/// `ane-model`: a `<OS build>/<hash>` directory in `caches`.
+final class CompilingBackend: EngineBackend, @unchecked Sendable {
+  private let inner: any EngineBackend
+  private let caches: URL
+  init(_ inner: any EngineBackend, caches: URL) {
+    self.inner = inner
+    self.caches = caches
+  }
+
+  var name: String { inner.name }
+  var suffix: String { inner.suffix }
+  var runtimeVersion: String { inner.runtimeVersion }
+  func deviceTag() -> String { inner.deviceTag() }
+
+  func deriveSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec {
+    try inner.deriveSpec(model: model, sha256: sha256, nbytes: nbytes, frameSkip: frameSkip)
+  }
+
+  func build(model: URL, artifact: URL, report: @escaping ProgressFn, metaExtra: [String: Any]) throws {
+    try FileManager.default.createDirectory(at: caches.appending(path: "24A5390f/addon"), withIntermediateDirectories: true)
+    try inner.build(model: model, artifact: artifact, report: report, metaExtra: metaExtra)
+  }
+
+  func load(artifact: URL, report: @escaping ProgressFn) throws -> any Engine {
+    try inner.load(artifact: artifact, report: report)
   }
 }
 

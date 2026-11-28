@@ -163,10 +163,12 @@ final class AddonModel: @unchecked Sendable {
   /// unless it is there, loads it, and warms it. With `host`, after the driving
   /// model's own build or load and never beside one, and warms under its lock;
   /// a driving model's job that comes while it builds stops the build where
-  /// the backend can (TensorRT), and this throws `AddonDeferred`.
+  /// the backend can (TensorRT), and this throws `AddonDeferred`. The
+  /// Neural Engine's copies its build and load add in `neuralEngineCaches` go
+  /// in the artifact's sidecar, as a driving model's do, so they go with it.
   static func prepare(
     _ file: URL, backend: any EngineBackend, root: URL, log: ServerLog, host: EngineHost? = nil, sha256 known: String? = nil,
-    name: String? = nil, report progress: ProgressFn? = nil
+    name: String? = nil, report progress: ProgressFn? = nil, neuralEngineCaches: [URL] = NeuralEngineCache.directories
   ) throws -> AddonModel {
     if let host {
       while host.drivingBusy { Thread.sleep(forTimeInterval: 1) }
@@ -201,8 +203,8 @@ final class AddonModel: @unchecked Sendable {
       }
     }
     // what the Neural Engine has compiled so far, to tell what this build or load adds
-    NeuralEngineCache.forgetUntracked()
-    let neuralEngineBefore = NeuralEngineCache.bundles()
+    NeuralEngineCache.forgetUntracked(in: neuralEngineCaches)
+    let neuralEngineBefore = NeuralEngineCache.bundles(in: neuralEngineCaches)
     if !entry.exists { try build() }
     let engine: any Engine
     do {
@@ -213,6 +215,9 @@ final class AddonModel: @unchecked Sendable {
       try build()
       engine = try backend.load(artifact: entry.path, report: report)
     }
+    // loaded, so the artifact is there to keep them: recorded whether or not
+    // the model then warms, as a copy of one kept failed would never go
+    defer { EngineHost.recordNeuralEngineCopies(entry, before: neuralEngineBefore, in: neuralEngineCaches) }
     do {
       let model = try AddonModel(file: name, sha256: sha256, engine: engine)
       progress?("warm", 0, "warming up")
@@ -223,7 +228,6 @@ final class AddonModel: @unchecked Sendable {
         try model.calibrate()
         return "\(warmed)"
       }()
-      EngineHost.recordNeuralEngineCopies(entry, before: neuralEngineBefore)
       log.info(
         "\(warmed); \(name) takes \(model.shape), gives \(model.outputs.map { "\($0.name)\($0.shape)" }), a pass \(String(format: "%.1f", Double(model.costNs) / 1e6)) ms"
       )
